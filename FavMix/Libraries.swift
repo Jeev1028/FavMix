@@ -79,72 +79,45 @@ final class LocalLibrary: ObservableObject {
     }
 }
 
-// MARK: - Apple Music favorites
-
-enum FavSource: String, CaseIterable, Identifiable {
-    case auto, playlist, rated, all
-    var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .auto: "Auto: “Favorite Songs” playlist, else 4★+ ratings"
-        case .playlist: "“Favorite Songs” playlist only"
-        case .rated: "Songs rated 4★ or higher"
-        case .all: "All songs in my library"
-        }
-    }
-}
+// MARK: - Apple Music library (everything iOS exposes to apps: songs in/added to your library)
 
 @MainActor
 final class AppleMusicLibrary: ObservableObject {
-    @Published private(set) var tracks: [Track] = []
+    @Published private(set) var songs: [Track] = []
+    @Published private(set) var albums: [TrackGroup] = []
+    @Published private(set) var artists: [TrackGroup] = []
+    @Published private(set) var playlists: [TrackGroup] = []
     @Published private(set) var status = "Loading Apple Music…"
-    @Published var source: FavSource {
-        didSet {
-            UserDefaults.standard.set(source.rawValue, forKey: "favSource")
-            Task { await reload() }
-        }
-    }
 
-    init() { source = FavSource(rawValue: UserDefaults.standard.string(forKey: "favSource") ?? "") ?? .auto }
+    static func track(_ i: MPMediaItem) -> Track {
+        Track(id: "am:\(i.persistentID)", title: i.title ?? "Unknown", artist: i.artist ?? "",
+              source: .appleMusic, persistentID: i.persistentID, duration: i.playbackDuration)
+    }
 
     func reload() async {
         let auth = await withCheckedContinuation { c in MPMediaLibrary.requestAuthorization { c.resume(returning: $0) } }
         guard auth == .authorized else {
-            tracks = []
             status = "Media Library access denied. Enable it in Settings ▸ FavMix, then pull to refresh."
             return
         }
-        let (items, note) = Self.find(source)
-        tracks = items.map {
-            Track(id: "am:\($0.persistentID)", title: $0.title ?? "Unknown", artist: $0.artist ?? "",
-                  source: .appleMusic, persistentID: $0.persistentID, duration: $0.playbackDuration)
+        let items = (MPMediaQuery.songs().items ?? [])
+            .sorted { ($0.title ?? "").localizedCaseInsensitiveCompare($1.title ?? "") == .orderedAscending }
+        songs = items.map(Self.track)
+        albums = (MPMediaQuery.albums().collections ?? []).map { c in
+            let r = c.representativeItem
+            return TrackGroup(id: "alb:\(c.persistentID)", title: r?.albumTitle ?? "Unknown Album",
+                              subtitle: r?.albumArtist ?? r?.artist ?? "", tracks: c.items.map(Self.track))
         }
-        status = note
-    }
-
-    static func find(_ s: FavSource) -> ([MPMediaItem], String) {
-        func playlist() -> [MPMediaItem]? {
-            let p = MPMediaQuery.playlists().collections?.first {
-                ($0 as? MPMediaPlaylist)?.name?.caseInsensitiveCompare("Favorite Songs") == .orderedSame
-            }
-            return p?.items.isEmpty == false ? p?.items : nil
+        artists = (MPMediaQuery.artists().collections ?? []).map { c in
+            TrackGroup(id: "art:\(c.persistentID)", title: c.representativeItem?.artist ?? "Unknown Artist", tracks: c.items.map(Self.track))
         }
-        func rated() -> [MPMediaItem] { (MPMediaQuery.songs().items ?? []).filter { $0.rating >= 4 } }
-        switch s {
-        case .playlist, .auto:
-            if let p = playlist() { return (p, "Source: “Favorite Songs” playlist (\(p.count) songs).") }
-            if s == .playlist { return ([], "iOS does not expose a “Favorite Songs” playlist to apps on this device. Pick another source in Settings.") }
-            let r = rated()
-            return (r, r.isEmpty
-                ? "“Favorite Songs” isn’t exposed by iOS and no songs are rated 4★+. Choose “All songs” in Settings."
-                : "“Favorite Songs” isn’t exposed by iOS, so showing \(r.count) songs rated 4★+ instead.")
-        case .rated:
-            let r = rated()
-            return (r, "Source: \(r.count) library songs rated 4★ or higher.")
-        case .all:
-            let a = MPMediaQuery.songs().items ?? []
-            return (a, "Source: all \(a.count) songs in your library.")
+        playlists = (MPMediaQuery.playlists().collections ?? []).compactMap { c in
+            guard let p = c as? MPMediaPlaylist, !p.items.isEmpty else { return nil }
+            return TrackGroup(id: "pl:\(p.persistentID)", title: p.name ?? "Playlist", tracks: p.items.map(Self.track))
         }
+        let hasFav = playlists.contains { $0.title.caseInsensitiveCompare("Favorite Songs") == .orderedSame }
+        status = "\(songs.count) songs in your Apple Music library."
+            + (hasFav ? "" : " iOS doesn’t expose “Favorite Songs” to apps; long-press a song to add it to a FavMix playlist instead.")
     }
 }
 

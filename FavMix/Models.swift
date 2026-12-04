@@ -15,3 +15,10 @@ struct Track: Identifiable, Codable, Equatable {
 }
 
 enum RepeatMode { case off, all, one }
+
+struct TrackGroup: Identifiable {
+    let id: String
+    var title: String
+    var subtitle = ""
+    var tracks: [Track]
+}

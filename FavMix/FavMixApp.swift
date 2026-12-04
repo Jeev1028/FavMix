@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 struct FavMixApp: App {
     @StateObject private var local = LocalLibrary()
+    @StateObject private var store = PlaylistStore()
     @StateObject private var music = AppleMusicLibrary()
     @StateObject private var player: PlaybackCoordinator
     private let system: SystemMedia
@@ -19,6 +20,7 @@ struct FavMixApp: App {
             ContentView()
                 .environmentObject(local)
                 .environmentObject(music)
+                .environmentObject(store)
                 .environmentObject(player)
         }
     }

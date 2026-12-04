@@ -1,71 +1,116 @@
 import SwiftUI
 
-enum Filter: String, CaseIterable {
-    case all = "All", music = "Apple Music", local = "Local"
+enum LibTab: String, CaseIterable {
+    case songs = "Songs", albums = "Albums", artists = "Artists", playlists = "Playlists"
 }
 
 struct ContentView: View {
     @EnvironmentObject var local: LocalLibrary
     @EnvironmentObject var music: AppleMusicLibrary
     @EnvironmentObject var player: PlaybackCoordinator
+    @EnvironmentObject var store: PlaylistStore
     @Environment(\.scenePhase) private var phase
-    @State private var filter = Filter.all
+    @State private var tab = LibTab.songs
+    @State private var query = ""
+    @State private var newName = ""
     @State private var importing = false
     @State private var showSettings = false
     @State private var showNow = false
 
-    private var tracks: [Track] {
-        switch filter {
-        case .all: music.tracks + local.tracks
-        case .music: music.tracks
-        case .local: local.tracks
+    private var songs: [Track] {
+        let all = local.tracks + music.songs // your own files first
+        return query.isEmpty ? all : all.filter { $0.title.localizedCaseInsensitiveContains(query) || $0.artist.localizedCaseInsensitiveContains(query) }
+    }
+
+    /// Apple Music artists, with local files merged in by artist name.
+    private var artists: [TrackGroup] {
+        var g = music.artists
+        for (name, ts) in Dictionary(grouping: local.tracks.filter { !$0.artist.isEmpty }, by: \.artist) {
+            if let i = g.firstIndex(where: { $0.title.caseInsensitiveCompare(name) == .orderedSame }) { g[i].tracks += ts }
+            else { g.append(TrackGroup(id: "loc:\(name)", title: name, tracks: ts)) }
+        }
+        return g.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+
+    private func filtered(_ g: [TrackGroup]) -> [TrackGroup] {
+        query.isEmpty ? g : g.filter { $0.title.localizedCaseInsensitiveContains(query) }
+    }
+
+    private func groupRows(_ groups: [TrackGroup]) -> some View {
+        ForEach(groups) { g in
+            NavigationLink {
+                GroupView(title: g.title, tracks: g.tracks)
+            } label: {
+                VStack(alignment: .leading) {
+                    Text(g.title).lineLimit(1)
+                    Text(([g.subtitle.isEmpty ? nil : g.subtitle, "\(g.tracks.count) songs"].compactMap { $0 }).joined(separator: " · "))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
     var body: some View {
-        let list = tracks
         NavigationStack {
             List {
                 Section {
-                    Picker("Show", selection: $filter) {
-                        ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    Picker("Library", selection: $tab) {
+                        ForEach(LibTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     Text(music.status).font(.footnote).foregroundStyle(.secondary)
                     if let e = player.lastError { Text(e).font(.footnote).foregroundStyle(.red) }
-                    Button("Shuffle play", systemImage: "shuffle") {
-                        player.setShuffle(true)
-                        player.start(list, at: Int.random(in: 0..<list.count))
-                    }
-                    .disabled(list.isEmpty)
                 }
-                Section {
-                    ForEach(Array(list.enumerated()), id: \.element.id) { i, t in
-                        Button { player.start(list, at: i) } label: {
-                            TrackRow(track: t, playing: player.current?.id == t.id)
-                        }
-                        .tint(.primary)
-                        .swipeActions {
-                            if t.source == .local {
-                                Button("Delete", role: .destructive) { Task { await local.remove(t) } }
-                            }
-                        }
+                switch tab {
+                case .songs:
+                    let list = songs
+                    Section {
+                        ShuffleButton(tracks: list)
+                        ForEach(Array(list.enumerated()), id: \.element.id) { i, _ in TrackButton(list: list, index: i) }
                     }
+                case .albums:
+                    Section { groupRows(filtered(music.albums)) }
+                case .artists:
+                    Section { groupRows(filtered(artists)) }
+                case .playlists:
+                    Section("FavMix playlists") {
+                        if !local.tracks.isEmpty {
+                            NavigationLink("Imported files (\(local.tracks.count))") { GroupView(title: "Imported files", tracks: local.tracks) }
+                        }
+                        ForEach(store.playlists) { p in
+                            NavigationLink("\(p.name) (\(p.trackIDs.count))") { PlaylistDetail(id: p.id) }
+                        }
+                        .onDelete { store.delete(at: $0) }
+                    }
+                    Section("Apple Music playlists") { groupRows(filtered(music.playlists)) }
                 }
             }
             .navigationTitle("FavMix")
+            .searchable(text: $query)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Settings", systemImage: "gearshape") { showSettings = true }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if tab == .playlists {
+                        Button("New Playlist", systemImage: "plus") { store.pending = nil; store.promptNew = true }
+                    }
                     Button("Import", systemImage: "square.and.arrow.down") { importing = true }
                 }
             }
             .refreshable { await music.reload(); await local.scan() }
-            .safeAreaInset(edge: .bottom) {
-                if player.current != nil { MiniPlayer(showNow: $showNow) }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if player.current != nil { MiniPlayer(showNow: $showNow) }
+        }
+        .alert("New Playlist", isPresented: $store.promptNew) {
+            TextField("Name", text: $newName)
+            Button("Create") {
+                let id = store.create(newName)
+                if let t = store.pending { store.add(t.id, to: id) }
+                store.pending = nil; newName = ""
             }
+            Button("Cancel", role: .cancel) { store.pending = nil; newName = "" }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: true) { r in
             if case .success(let urls) = r { Task { await local.importFiles(urls) } }
@@ -75,6 +120,77 @@ struct ContentView: View {
         .task { await music.reload(); await local.scan() }
         .onChange(of: phase) { _, p in
             if p == .active { Task { await local.scan() } }
+        }
+    }
+}
+
+struct ShuffleButton: View {
+    @EnvironmentObject var player: PlaybackCoordinator
+    let tracks: [Track]
+    var body: some View {
+        Button("Shuffle play", systemImage: "shuffle") {
+            player.setShuffle(true)
+            player.start(tracks, at: Int.random(in: 0..<tracks.count))
+        }
+        .disabled(tracks.isEmpty)
+    }
+}
+
+struct TrackButton: View {
+    @EnvironmentObject var local: LocalLibrary
+    @EnvironmentObject var player: PlaybackCoordinator
+    @EnvironmentObject var store: PlaylistStore
+    let list: [Track]
+    let index: Int
+
+    var body: some View {
+        let t = list[index]
+        Button { player.start(list, at: index) } label: {
+            TrackRow(track: t, playing: player.current?.id == t.id)
+        }
+        .tint(.primary)
+        .swipeActions {
+            if t.source == .local {
+                Button("Delete file", role: .destructive) { Task { await local.remove(t) } }
+            }
+        }
+        .contextMenu {
+            Menu("Add to Playlist", systemImage: "text.badge.plus") {
+                Button("New Playlist…") { store.pending = t; store.promptNew = true }
+                ForEach(store.playlists) { p in Button(p.name) { store.add(t.id, to: p.id) } }
+            }
+        }
+    }
+}
+
+struct GroupView: View {
+    let title: String
+    let tracks: [Track]
+    var onDelete: ((IndexSet) -> Void)? = nil
+    var body: some View {
+        List {
+            Section {
+                ShuffleButton(tracks: tracks)
+                ForEach(Array(tracks.enumerated()), id: \.offset) { i, _ in TrackButton(list: tracks, index: i) }
+                    .onDelete(perform: onDelete)
+            }
+        }
+        .navigationTitle(title)
+    }
+}
+
+struct PlaylistDetail: View {
+    @EnvironmentObject var store: PlaylistStore
+    @EnvironmentObject var music: AppleMusicLibrary
+    @EnvironmentObject var local: LocalLibrary
+    let id: UUID
+    var body: some View {
+        if let p = store.playlists.first(where: { $0.id == id }) {
+            let byID = Dictionary((local.tracks + music.songs).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let tracks = p.trackIDs.compactMap { byID[$0] }
+            GroupView(title: p.name, tracks: tracks) { offsets in
+                for i in offsets { store.remove(tracks[i].id, from: id) }
+            }
         }
     }
 }
@@ -203,11 +319,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Picker("Favorites source", selection: $music.source) {
-                    ForEach(FavSource.allCases) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.inline)
-                Section("Currently using") { Text(music.status) }
+                Section("Library") { Text(music.status) }
                 Section("Limitations") {
                     Text("Apple Music subscription tracks are DRM-protected and can only play through Apple’s player; FavMix hands off to it automatically. Local files never use DRM. Gaps between tracks of different engines are short but not zero.")
                         .font(.footnote)
