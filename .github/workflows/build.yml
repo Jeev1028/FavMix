@@ -49,6 +49,9 @@ jobs:
         run: |
           mkdir Payload
           cp -R build/FavMix.xcarchive/Products/Applications/FavMix.app Payload/
+          PL=Payload/FavMix.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion ${{ github.run_number }}" "$PL"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PL")" = "$VERSION"
           zip -qr App.ipa Payload
 
       - uses: actions/upload-artifact@v4
