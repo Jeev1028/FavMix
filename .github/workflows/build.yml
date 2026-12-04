@@ -70,6 +70,7 @@ jobs:
           jq -n --arg v "$VERSION" --arg d "$DATE" --argjson s "$SIZE" --arg dl "$DL" --arg icon "$ICON" --arg owner "$OWNER" '{
             name: "FavMix",
             identifier: "com.favmix.source",
+            iconURL: $icon, headerURL: $icon, tintColor: "FA2D48", website: ("https://github.com/" + $owner + "/FavMix"),
             apps: [{
               name: "FavMix",
               bundleIdentifier: "com.favmix.app",
