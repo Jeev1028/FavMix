@@ -1,0 +1,96 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Unit tests (simulator)
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          for k in sorted(d, reverse=True):
+              for x in d[k]:
+                  if 'iOS' in k and 'iPhone' in x['name']:
+                      print(x['udid']); sys.exit()
+          ")
+          echo "Simulator: $UDID"
+          xcodebuild test -project FavMix.xcodeproj -scheme FavMix -destination "id=$UDID" CODE_SIGNING_ALLOWED=NO
+
+      - name: Archive (unsigned)
+        run: |
+          VERSION="1.0.${{ github.run_number }}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          xcodebuild archive -project FavMix.xcodeproj -scheme FavMix -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/FavMix.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="${{ github.run_number }}"
+
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R build/FavMix.xcarchive/Products/Applications/FavMix.app Payload/
+          zip -qr App.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: App-ipa
+          path: App.ipa
+
+      - name: Write SideStore/AltStore source (apps.json)
+        run: |
+          REPO="${{ github.repository }}"
+          OWNER="${{ github.repository_owner }}"
+          SIZE=$(stat -f%z App.ipa)
+          DATE=$(date -u +%Y-%m-%d)
+          DL="https://github.com/$REPO/releases/download/latest/App.ipa"
+          ICON="https://raw.githubusercontent.com/$REPO/main/FavMix/Assets.xcassets/AppIcon.appiconset/icon.png"
+          jq -n --arg v "$VERSION" --arg d "$DATE" --argjson s "$SIZE" --arg dl "$DL" --arg icon "$ICON" --arg owner "$OWNER" '{
+            name: "FavMix",
+            identifier: "com.favmix.source",
+            apps: [{
+              name: "FavMix",
+              bundleIdentifier: "com.favmix.app",
+              developerName: $owner,
+              subtitle: "Apple Music favorites + your own MP3s",
+              localizedDescription: "Plays your Apple Music Favorite Songs together with local audio files in one queue.",
+              iconURL: $icon,
+              tintColor: "FA2D48",
+              screenshotURLs: [],
+              version: $v, versionDate: $d, size: $s, downloadURL: $dl,
+              versions: [{version: $v, date: $d, size: $s, downloadURL: $dl, minOSVersion: "17.0"}],
+              appPermissions: {entitlements: [], privacy: {NSAppleMusicUsageDescription: "Reads your Apple Music favorites to play them with your local files."}}
+            }],
+            news: []
+          }' > apps.json
+          cat apps.json
+
+      - name: Publish rolling "latest" release (SideStore source lives here)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest App.ipa apps.json --target "$GITHUB_SHA" \
+            --title "Latest build $VERSION" --notes "Automatic build $VERSION of $GITHUB_SHA. Unsigned IPA."
+
+      - name: Publish tagged release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: gh release create "$GITHUB_REF_NAME" App.ipa --generate-notes
