@@ -66,7 +66,7 @@ jobs:
           SIZE=$(stat -f%z App.ipa)
           DATE=$(date -u +%Y-%m-%d)
           DL="https://github.com/$REPO/releases/download/latest/App.ipa"
-          ICON="https://raw.githubusercontent.com/$REPO/main/FavMix/Assets.xcassets/AppIcon.appiconset/icon.png"
+          ICON="https://raw.githubusercontent.com/$REPO/main/FavMix/Assets.xcassets/AppIcon.appiconset/icon.png?v=${{ github.run_number }}"
           jq -n --arg v "$VERSION" --arg d "$DATE" --argjson s "$SIZE" --arg dl "$DL" --arg icon "$ICON" --arg owner "$OWNER" '{
             name: "FavMix",
             identifier: "com.favmix.source",
