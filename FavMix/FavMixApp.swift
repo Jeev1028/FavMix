@@ -22,6 +22,8 @@ struct FavMixApp: App {
                 .environmentObject(music)
                 .environmentObject(store)
                 .environmentObject(player)
+                .tint(Color.brand)
+                .preferredColorScheme(.dark)
         }
     }
 }

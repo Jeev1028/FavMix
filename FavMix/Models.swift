@@ -22,3 +22,14 @@ struct TrackGroup: Identifiable {
     var subtitle = ""
     var tracks: [Track]
 }
+
+/// File locations (plain enum so background work can use them).
+enum Paths {
+    static let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    static let support: URL = {
+        let u = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: u.appendingPathComponent("artwork"), withIntermediateDirectories: true)
+        return u
+    }()
+    static func artwork(_ filename: String) -> URL { support.appendingPathComponent("artwork/\(filename).img") }
+}

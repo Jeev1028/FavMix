@@ -10,7 +10,11 @@ protocol PlaybackEngine: AnyObject {
     func resume()
     func stop()
     func seek(to time: TimeInterval)
+    /// Why the last play failed, if the engine knows.
+    var lastError: String? { get }
 }
+
+extension PlaybackEngine { var lastError: String? { nil } }
 
 /// Owns the unified queue and hands off between the Apple Music and local engines.
 @MainActor
@@ -99,7 +103,7 @@ final class PlaybackCoordinator: ObservableObject {
     private func finished(failed: Bool) {
         if failed {
             failures += 1
-            lastError = "Couldn’t play “\(current?.title ?? "track")”; skipped."
+            lastError = "Couldn’t play “\(current?.title ?? "track")”" + (active?.lastError.map { ": \($0)" } ?? "") + ". Skipped."
             if failures >= max(queue.count, 1) { return stopAll() }
         } else {
             failures = 0

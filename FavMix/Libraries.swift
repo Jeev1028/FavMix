@@ -8,15 +8,8 @@ import UIKit
 final class LocalLibrary: ObservableObject {
     @Published private(set) var tracks: [Track] = []
 
-    static let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    static let support: URL = {
-        let u = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        try? FileManager.default.createDirectory(at: u.appendingPathComponent("artwork"), withIntermediateDirectories: true)
-        return u
-    }()
     static let exts: Set<String> = ["mp3", "m4a", "wav", "flac", "aac", "aif", "aiff"]
-    static func artworkURL(_ filename: String) -> URL { support.appendingPathComponent("artwork/\(filename).img") }
-    private var jsonURL: URL { Self.support.appendingPathComponent("library.json") }
+    private var jsonURL: URL { Paths.support.appendingPathComponent("library.json") }
 
     init() {
         if let d = try? Data(contentsOf: jsonURL), let t = try? JSONDecoder().decode([Track].self, from: d) { tracks = t }
@@ -24,7 +17,7 @@ final class LocalLibrary: ObservableObject {
 
     /// Syncs the JSON library with the audio files in Documents (covers imports and Files-app drops).
     func scan() async {
-        let files = ((try? FileManager.default.contentsOfDirectory(at: Self.docs, includingPropertiesForKeys: nil)) ?? [])
+        let files = ((try? FileManager.default.contentsOfDirectory(at: Paths.docs, includingPropertiesForKeys: nil)) ?? [])
             .filter { Self.exts.contains($0.pathExtension.lowercased()) }
         let names = Set(files.map(\.lastPathComponent))
         var result = tracks.filter { names.contains($0.filename ?? "") }
@@ -37,25 +30,29 @@ final class LocalLibrary: ObservableObject {
         if let d = try? JSONEncoder().encode(result) { try? d.write(to: jsonURL) }
     }
 
-    func importFiles(_ urls: [URL]) async {
+    /// Copies files into Documents; returns the track ids of the copies.
+    @discardableResult
+    func importFiles(_ urls: [URL]) async -> [String] {
+        var ids: [String] = []
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            var dest = Self.docs.appendingPathComponent(url.lastPathComponent)
+            var dest = Paths.docs.appendingPathComponent(url.lastPathComponent)
             var n = 2
             while FileManager.default.fileExists(atPath: dest.path) {
-                dest = Self.docs.appendingPathComponent("\(url.deletingPathExtension().lastPathComponent) \(n).\(url.pathExtension)")
+                dest = Paths.docs.appendingPathComponent("\(url.deletingPathExtension().lastPathComponent) \(n).\(url.pathExtension)")
                 n += 1
             }
-            try? FileManager.default.copyItem(at: url, to: dest)
+            if (try? FileManager.default.copyItem(at: url, to: dest)) != nil { ids.append("local:\(dest.lastPathComponent)") }
         }
         await scan()
+        return ids
     }
 
     func remove(_ t: Track) async {
         guard let name = t.filename else { return }
-        try? FileManager.default.removeItem(at: Self.docs.appendingPathComponent(name))
-        try? FileManager.default.removeItem(at: Self.artworkURL(name))
+        try? FileManager.default.removeItem(at: Paths.docs.appendingPathComponent(name))
+        try? FileManager.default.removeItem(at: Paths.artwork(name))
         await scan()
     }
 
@@ -71,7 +68,7 @@ final class LocalLibrary: ObservableObject {
             title = (try? await find(.commonIdentifierTitle)?.load(.stringValue)) ?? ""
             artist = (try? await find(.commonIdentifierArtist)?.load(.stringValue)) ?? ""
             if let data = try? await find(.commonIdentifierArtwork)?.load(.dataValue) {
-                try? data.write(to: artworkURL(name))
+                try? data.write(to: Paths.artwork(name))
             }
         }
         if title.isEmpty { title = url.deletingPathExtension().lastPathComponent }
@@ -115,18 +112,37 @@ final class AppleMusicLibrary: ObservableObject {
             guard let p = c as? MPMediaPlaylist, !p.items.isEmpty else { return nil }
             return TrackGroup(id: "pl:\(p.persistentID)", title: p.name ?? "Playlist", tracks: p.items.map(Self.track))
         }
-        let hasFav = playlists.contains { $0.title.caseInsensitiveCompare("Favorite Songs") == .orderedSame }
+        let favNames = ["favorite songs", "favourite songs"] // US / UK spelling
+        let hasFav = playlists.contains { favNames.contains($0.title.lowercased()) }
         status = "\(songs.count) songs in your Apple Music library."
             + (hasFav ? "" : " iOS doesn’t expose “Favorite Songs” to apps; long-press a song to add it to a FavMix playlist instead.")
     }
 }
 
-@MainActor
+enum MediaLookup {
+    static func item(_ pid: UInt64) -> MPMediaItem? {
+        let q = MPMediaQuery.songs()
+        q.addFilterPredicate(MPMediaPropertyPredicate(value: NSNumber(value: pid), forProperty: MPMediaItemPropertyPersistentID))
+        return q.items?.first
+    }
+}
+
 enum ArtworkProvider {
-    static func image(for t: Track) -> UIImage? {
+    static func image(for t: Track, side: CGFloat = 600) -> UIImage? {
         switch t.source {
-        case .local: t.filename.flatMap { UIImage(contentsOfFile: LocalLibrary.artworkURL($0).path) }
-        case .appleMusic: t.persistentID.flatMap(AppleMusicEngine.item)?.artwork?.image(at: CGSize(width: 600, height: 600))
+        case .local: return t.filename.flatMap { UIImage(contentsOfFile: Paths.artwork($0).path) }
+        case .appleMusic: return t.persistentID.flatMap(MediaLookup.item)?.artwork?.image(at: CGSize(width: side, height: side))
         }
+    }
+}
+
+enum ArtworkCache {
+    private static let cache = NSCache<NSString, UIImage>()
+    static func image(for t: Track, side: CGFloat) async -> UIImage? {
+        let key = "\(t.id)@\(Int(side))" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let img = await Task.detached(priority: .utility) { ArtworkProvider.image(for: t, side: side) }.value
+        if let img { cache.setObject(img, forKey: key) }
+        return img
     }
 }

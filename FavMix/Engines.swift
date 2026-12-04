@@ -8,6 +8,9 @@ final class AppleMusicEngine: PlaybackEngine {
     private let player = MPMusicPlayerController.applicationMusicPlayer
     private var active = false, started = false, paused = false
     private var waited = 0
+    private var generation = 0
+    /// Last prepareToPlay error, shown in the UI to help diagnose failures.
+    private(set) var errorText: String?
     private var timer: Timer?
 
     init() {
@@ -19,18 +22,22 @@ final class AppleMusicEngine: PlaybackEngine {
 
     var currentTime: TimeInterval { player.currentPlaybackTime.isFinite ? player.currentPlaybackTime : 0 }
 
-    static func item(_ pid: UInt64) -> MPMediaItem? {
-        let q = MPMediaQuery.songs()
-        q.addFilterPredicate(MPMediaPropertyPredicate(value: NSNumber(value: pid), forProperty: MPMediaItemPropertyPersistentID))
-        return q.items?.first
-    }
-
     func play(_ track: Track) {
         teardown()
-        guard let pid = track.persistentID, let item = Self.item(pid) else { return onFinish?(true) ?? () }
-        active = true; paused = false
+        guard let pid = track.persistentID, let item = MediaLookup.item(pid) else { return onFinish?(true) ?? () }
+        active = true; paused = false; errorText = nil
+        generation += 1
+        let gen = generation
         player.setQueue(with: MPMediaItemCollection(items: [item]))
-        player.play()
+        // prepareToPlay first: calling play() right after setQueue silently does nothing for some items.
+        player.prepareToPlay { [weak self] error in
+            let message = error?.localizedDescription
+            Task { @MainActor in
+                guard let self, self.active, self.generation == gen else { return }
+                if let message { self.errorText = message; self.finish(failed: true) }
+                else if !self.paused { self.player.play() }
+            }
+        }
         let duration = track.duration
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick(duration) }
@@ -39,6 +46,7 @@ final class AppleMusicEngine: PlaybackEngine {
 
     func pause() { paused = true; player.pause() }
     func resume() { paused = false; player.play() }
+    var lastError: String? { errorText }
     func stop() { teardown() }
     func seek(to time: TimeInterval) { player.currentPlaybackTime = time }
 
@@ -97,7 +105,7 @@ final class LocalEngine: PlaybackEngine {
 
     func play(_ track: Track) {
         guard let name = track.filename else { return onFinish?(true) ?? () }
-        let url = LocalLibrary.docs.appendingPathComponent(name)
+        let url = Paths.docs.appendingPathComponent(name)
         guard FileManager.default.fileExists(atPath: url.path) else { return onFinish?(true) ?? () }
         let item = AVPlayerItem(url: url)
         statusObs = item.observe(\.status) { [weak self] item, _ in
